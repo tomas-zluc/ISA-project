@@ -1,7 +1,7 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -D_DEFAULT_SOURCE
+CFLAGS = -Wall -Wextra -D_DEFAULT_SOURCE -std=c17
 TARGET = isa-dnsproxy
-SRC = main.c args.c 
+SRC = c/main.c c/args.c 
 
 all:
 	$(CC) $(CFLAGS) $(SRC) -o $(TARGET)
