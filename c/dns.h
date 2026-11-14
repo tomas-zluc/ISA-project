@@ -12,6 +12,7 @@
 
 // DNS types
 #define DNS_TYPE_A 1
+#define DNS_FLAG_AA 0x0400
 #define DNS_TYPE_NS 2
 #define DNS_TYPE_CNAME 5
 #define DNS_TYPE_SOA 6
@@ -81,6 +82,16 @@ typedef struct {
     uint8_t rcode;
 } dns_parse_result;
 
+// DNS Resource Record struct
+typedef struct {
+    char *name;
+    uint16_t type;
+    uint16_t class;
+    uint32_t ttl;
+    uint16_t rdlength;
+    uint8_t *rdata;
+} dns_rr;
+
 // Function for parsing DNS messages
 dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns_message *message);
 
@@ -90,19 +101,31 @@ void dns_free_message(dns_message *message);
 // Function for creating a dns response
 int dns_build_response(
     uint8_t *response,
+    size_t response_capacity,
     size_t *response_len,
     const uint8_t *query,
     size_t query_len,
     const dns_message *message,
     uint8_t rcode,
-    int authoritative
+    int authoritative,
+    const dns_rr *answers,
+    size_t answer_count,
+    const dns_rr *authority,
+    size_t authority_count
 );
 
-//Function which validates DoH server response
-int dns_validate_upstream_response(
-    const uint8_t *response,
-    size_t response_len,
-    const dns_message *message
+int dns_truncate_response(
+    uint8_t *response,
+    size_t response_capacity,
+    size_t *response_len,
+    const dns_message *message,
+    const uint8_t *query,
+    size_t query_len
 );
+
+int write_resource_record(uint8_t *buffer, size_t capacity, size_t *offset, const dns_rr *record);
+
+//Function which validates DoH server response
+int dns_validate_upstream_response(const uint8_t *response, size_t response_len, const dns_message *message);
 
 #endif

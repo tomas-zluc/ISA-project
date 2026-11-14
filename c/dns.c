@@ -13,6 +13,14 @@ static void write_uint16(uint8_t *data, uint16_t value){
     data[1] = (uint8_t)(value & 0xFF);
 }
 
+//helper function to write a 32bit value as four 8bit ones
+static void write_uint32(uint8_t *data, uint32_t value){
+    data[0] = (uint8_t)(value >> 24);
+    data[1] = (uint8_t)(value >> 16);
+    data[2] = (uint8_t)(value >> 8);
+    data[3] = (uint8_t)(value & 0xFF);
+}
+
 //Helper function to parse domain name to a string
 static char *parse_qname(const uint8_t *packet, size_t packet_len, size_t *offset){
     char *name = malloc(256);
@@ -196,8 +204,7 @@ static int skip_resource_record(
 }
 
 //Helper function for taking and setting aproperiate flags from request to response
-static uint16_t build_response_flags(const dns_message *message, uint8_t rcode, int authoritative)
-{
+static uint16_t build_response_flags(const dns_message *message, uint8_t rcode, int authoritative){
     uint16_t query_flags = message->header.flags;
     uint16_t flags = 0;
 
@@ -225,6 +232,143 @@ static uint16_t build_response_flags(const dns_message *message, uint8_t rcode, 
     flags |= (rcode & 0x0F);
 
     return flags;
+}
+
+//Helper function to parse string into dns wire format
+static int write_dns_name(uint8_t *buffer, size_t capacity, size_t *offset, const char *name){
+    if (buffer == NULL || offset == NULL || name == NULL){
+        return -1;
+    }
+
+    size_t name_len = strlen(name);
+
+    //Root domain
+    if (name_len == 1 && name[0] == '.'){
+        if (*offset >= capacity){
+            return -1;
+        }
+        buffer[(*offset)++] = 0x00;
+        return 0;
+    }
+
+    if (name_len == 0){
+        return -1;
+    }
+
+    size_t pos = 0;
+    size_t wire_len = 1;
+
+    while (pos < name_len){
+        size_t label_start = pos;
+
+        //Find current label end
+        while (pos < name_len && name[pos] != '.'){
+            pos++;
+        }
+
+        size_t label_len = pos - label_start;
+
+        //Labels can´t be empty, or over 63 bytes
+        if (label_len == 0 || label_len > 63){
+            return -1;
+        }
+
+        wire_len += label_len + 1;
+
+        //Full dns name max 256 bytes
+        if (wire_len > 255){
+            return -1;
+        }
+
+        if (*offset > capacity || label_len + 1 > capacity - *offset){
+            return -1;
+        }
+
+        buffer[(*offset)++] = (uint8_t)label_len;
+        memcpy(buffer + *offset, name + label_start, label_len);
+        *offset += label_len;
+
+        if (pos < name_len){
+            pos++;
+        }
+
+        if (pos == name_len){
+            break;
+        }
+    }
+
+
+    if (*offset >= capacity){
+        return -1;
+    }
+
+    buffer[(*offset)++] = 0x00;
+    return 0;
+}
+
+//Helper function which serializes DNS record into a buffer
+int write_resource_record(uint8_t *buffer, size_t capacity, size_t *offset, const dns_rr *record){
+    if (buffer == NULL ||
+        offset == NULL ||
+        record == NULL ||
+        record->name == NULL ||
+        (record->rdlength > 0 && record->rdata == NULL)){
+        return -1;
+    }
+
+    // Name
+    if (write_dns_name(buffer, capacity, offset, record->name) != 0){
+        return -1;
+    }
+
+    // TYPE + CLASS + TTL + RDLENGTH
+    if (*offset > capacity || capacity - *offset < 10){
+        return -1;
+    }
+
+    // Type
+    write_uint16(buffer + *offset, record->type);
+    *offset += 2;
+
+    // Class
+    write_uint16(buffer + *offset, record->class);
+    *offset += 2;
+
+    // TTL
+    write_uint32(buffer + *offset, record->ttl);
+    *offset += 4;
+
+    // RDLENGTH
+    write_uint16(buffer + *offset, record->rdlength);
+    *offset += 2;
+
+    // Rdata
+    if (*offset > capacity || record->rdlength > capacity - *offset){
+        return -1;
+    }
+
+    if (record->rdlength > 0){
+        memcpy(buffer + *offset, record->rdata, record->rdlength);
+        *offset += record->rdlength;
+    }
+
+    return 0;
+}
+
+//Helper function which returns upd size limit
+static size_t get_udp_limit(const dns_message *message){
+    if (!message->opt_present)
+        return 512;
+
+    size_t limit = message->udp_payload_size;
+
+    if (limit < 512)
+        limit = 512;
+
+    if (limit > 1232)
+        limit = 1232;
+
+    return limit;
 }
 
 dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns_message *message){
@@ -381,45 +525,56 @@ void dns_free_message(dns_message *message){
 
 int dns_build_response(
     uint8_t *response,
+    size_t response_capacity,
     size_t *response_len,
     const uint8_t *query,
     size_t query_len,
     const dns_message *message,
     uint8_t rcode,
-    int authoritative
-){
-    if (response == NULL || response_len == NULL || query == NULL || message == NULL)
-    {
+    int authoritative,
+    const dns_rr *answers,
+    size_t answer_count,
+    const dns_rr *authority,
+    size_t authority_count
+)
+{
+    if (response == NULL || response_len == NULL || query == NULL || message == NULL){
+        return -1;
+    }
+
+    if (answer_count > UINT16_MAX || authority_count > UINT16_MAX){
+        return -1;
+    }
+
+    if ((answer_count > 0 && answers == NULL) || (authority_count > 0 && authority == NULL)){
         return -1;
     }
 
     size_t offset = 0;
 
-    // Id
+    //DNS Header
+    // ID
     write_uint16(response + offset, message->header.id);
     offset += 2;
 
-    // Flags
-    uint16_t flags = build_response_flags(
-        message,
-        rcode,
-        authoritative
-    );
+    // FLAGS
+    uint16_t flags = build_response_flags(message, rcode, authoritative);
 
     write_uint16(response + offset, flags);
     offset += 2;
 
-    //Qd count
+    // QDCOUNT
     uint16_t qdcount = message->question_parsed ? 1 : 0;
 
     write_uint16(response + offset, qdcount);
     offset += 2;
 
-    // ANCOUNT and NSCOUNT
-    write_uint16(response + offset, 0);
+    // ANCOUNT
+    write_uint16(response + offset, (uint16_t)answer_count);
     offset += 2;
 
-    write_uint16(response + offset, 0);
+    // NSCOUNT
+    write_uint16(response + offset, (uint16_t)authority_count);
     offset += 2;
 
     // ARCOUNT
@@ -428,13 +583,16 @@ int dns_build_response(
     write_uint16(response + offset, arcount);
     offset += 2;
 
-    // Question copy
-    if (message->question_parsed)
-    {
+    // Question
+    if (message->question_parsed){
         size_t question_start = message->question.wire_offset;
         size_t question_length = message->question.wire_length;
 
         if (question_start > query_len || question_length > query_len - question_start){
+            return -1;
+        }
+
+        if (offset > response_capacity || question_length > response_capacity - offset){
             return -1;
         }
 
@@ -443,25 +601,45 @@ int dns_build_response(
         offset += question_length;
     }
 
-    // OPT record
-    if (message->opt_present)
-    {
-        //NAME = root
+
+    //Answer
+
+    for (size_t i = 0; i < answer_count; i++){
+        if (write_resource_record(response, response_capacity, &offset, &answers[i]) != 0){
+            return -1;
+        }
+    }
+
+
+    //Authority
+
+    for (size_t i = 0; i < authority_count; i++){
+        if (write_resource_record(response, response_capacity, &offset, &authority[i]) != 0){
+            return -1;
+        }
+    }
+
+
+    // OPt
+    if (message->opt_present){
+        if (offset > response_capacity || response_capacity - offset < 11){
+            return -1;
+        }
+
+        // NAME = root
         response[offset++] = 0x00;
 
-        //TYPE = OPT
+        // TYPE = OPT
         write_uint16(response + offset, DNS_TYPE_OPT);
         offset += 2;
 
-        // UDP payload size (at leaset 1232)
+        // UDP payload size = 1232
         write_uint16(response + offset, 1232);
         offset += 2;
 
-        //TTL, extended RCODE, EDNS Version, Flags
-        response[offset++] = 0x00;
-        response[offset++] = 0x00;
-        response[offset++] = 0x00;
-        response[offset++] = 0x00;
+        // TTL = 0
+        write_uint32(response + offset, 0);
+        offset += 4;
 
         // RDLENGTH = 0
         write_uint16(response + offset, 0);
@@ -471,4 +649,107 @@ int dns_build_response(
     *response_len = offset;
 
     return 0;
+}
+
+int dns_truncate_response(
+    uint8_t *response,
+    size_t response_capacity,
+    size_t *response_len,
+    const dns_message *message,
+    const uint8_t *query,
+    size_t query_len
+){
+    if (response == NULL || response_len == NULL || message == NULL || query == NULL){
+        return -1;
+    }
+
+    size_t udp_limit = get_udp_limit(message);
+
+    // If size ok, return
+    if (*response_len <= udp_limit){
+        return 0;
+    }
+
+    size_t offset = 0;
+
+    if (response_capacity < DNS_HEADER_SIZE){
+        return -1;
+    }
+
+    //ID
+    write_uint16(response + offset, message->header.id);
+    offset += 2;
+
+    // FLAGS
+    uint16_t flags = read_uint16(response + 2);
+    flags |= DNS_FLAG_TC;
+
+    write_uint16(response + offset, flags);
+    offset += 2;
+
+    //QDCOUNT
+    uint16_t qdcount = message->question_parsed ? 1 : 0;
+
+    write_uint16(response + offset, qdcount);
+    offset += 2;
+
+    //ANCOUNT = 0, NSCOUNT = 0
+    write_uint16(response + offset, 0);
+    offset += 2;
+
+    write_uint16(response + offset, 0);
+    offset += 2;
+
+    //ARCOUNT
+    uint16_t arcount = message->opt_present ? 1 : 0;
+
+    write_uint16(response + offset, arcount);
+    offset += 2;
+
+    // QUESTION
+    if (message->question_parsed){
+        size_t question_start = message->question.wire_offset;
+        size_t question_length = message->question.wire_length;
+
+        if (question_start > query_len || question_length > query_len - question_start){
+            return -1;
+        }
+
+        if (question_length > response_capacity - offset){
+            return -1;
+        }
+
+        if (offset + question_length > udp_limit){
+            return -1;
+        }
+
+        memcpy(response + offset, query + question_start, question_length);
+
+        offset += question_length;
+    }
+
+    // OPT
+    if (message->opt_present){
+        if (response_capacity - offset < 11 || offset + 11 > udp_limit){
+            return -1;
+        }
+
+        response[offset++] = 0x00;
+
+        write_uint16(response + offset, DNS_TYPE_OPT);
+        offset += 2;
+
+        write_uint16(response + offset, 1232);
+        offset += 2;
+
+        write_uint32(response + offset, 0);
+        offset += 4;
+
+        write_uint16(response + offset, 0);
+        offset += 2;
+    }
+
+    *response_len = offset;
+
+    return 1;
 }
