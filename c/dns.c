@@ -80,10 +80,6 @@ static char *parse_qname(const uint8_t *packet, size_t packet_len, size_t *offse
         name[name_len++] = '.';
     }
 
-    else{
-        name_len--;
-    }
-
     name[name_len] = '\0';
     *offset = pos;
     return name;
@@ -378,6 +374,10 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     result.status = DNS_PARSE_INVALID;
     result.rcode = DNS_RCODE_FORMERR;
 
+    if (message == NULL || packet == NULL) {
+        return result;
+    }
+
     memset(message, 0, sizeof(*message));
 
     //Check if message has at least 12 bytes
@@ -448,15 +448,9 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     //Answer section
     for (uint16_t i = 0; i < message->header.ancount; i++)
     {
-        if (skip_resource_record(
-                packet,
-                packet_len,
-                &offset,
-                0,
-                message,
-                &opt_count) != 0)
-        {
+        if (skip_resource_record(packet, packet_len, &offset, 0, message, &opt_count) != 0){
             result.rcode = DNS_RCODE_FORMERR;
+            dns_free_message(message);
             return result;
         }
     }
@@ -464,15 +458,9 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     //Authority section
     for (uint16_t i = 0; i < message->header.nscount; i++)
     {
-        if (skip_resource_record(
-                packet,
-                packet_len,
-                &offset,
-                0,
-                message,
-                &opt_count) != 0)
-        {
+        if (skip_resource_record(packet, packet_len, &offset, 0, message, &opt_count) != 0){
             result.rcode = DNS_RCODE_FORMERR;
+            dns_free_message(message);
             return result;
         }
     }
@@ -480,15 +468,9 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     //Additional section
     for (uint16_t i = 0; i < message->header.arcount; i++)
     {
-        if (skip_resource_record(
-                packet,
-                packet_len,
-                &offset,
-                1,
-                message,
-                &opt_count) != 0)
-        {
+        if (skip_resource_record(packet, packet_len, &offset, 1, message, &opt_count) != 0){
             result.rcode = DNS_RCODE_FORMERR;
+            dns_free_message(message);
             return result;
         }
     }
@@ -496,6 +478,7 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
 
     //Supoort only QCLASS IN
     if (message->question.qclass != DNS_CLASS_IN){
+        dns_free_message(message);
         result.rcode = DNS_RCODE_NOTIMP;
         return result;
     }
@@ -503,6 +486,7 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     // AXFR a IXFR not supported
 
     if (message->question.qtype == DNS_TYPE_AXFR || message->question.qtype == DNS_TYPE_IXFR){
+        dns_free_message(message);
         result.rcode = DNS_RCODE_REFUSED;
         return result;
     }
@@ -539,6 +523,10 @@ int dns_build_response(
 )
 {
     if (response == NULL || response_len == NULL || query == NULL || message == NULL){
+        return -1;
+    }
+
+    if (response_capacity < DNS_HEADER_SIZE) {
         return -1;
     }
 

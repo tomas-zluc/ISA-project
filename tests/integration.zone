@@ -1,0 +1,6 @@
+example.test. 3600 IN SOA ns.example.test. hostmaster.example.test. 2026111501 3600 900 604800 300
+@ 3600 IN NS ns
+ns 3600 IN A 192.0.2.1
+www 3600 IN A 192.0.2.10
+www 3600 IN AAAA 2001:db8::10
+alias 3600 IN CNAME www
