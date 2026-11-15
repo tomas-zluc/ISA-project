@@ -108,19 +108,15 @@ static int grow_array(void **array, size_t *capacity, size_t element_size){
 }
 
 //Adds owner
-static int zone_add_owner(dns_zone *zone, const char *owner){
-    if (zone == NULL || owner == NULL){
-        return -1;
-    }
-
-    // Check for duplicates
+static int zone_add_single_owner(dns_zone *zone, const char *owner){
+    // Check for duplicates.
     for (size_t i = 0; i < zone->owner_count; i++){
         if (strcasecmp(zone->owners[i], owner) == 0){
             return 0;
         }
     }
 
-    // Grow array if necessary
+    // Grow array if necessary.
     if (zone->owner_count == zone->owner_capacity){
         if (grow_array((void **)&zone->owners, &zone->owner_capacity, sizeof(char *)) != 0){
             return -1;
@@ -134,6 +130,47 @@ static int zone_add_owner(dns_zone *zone, const char *owner){
     }
 
     zone->owners[zone->owner_count++] = owner_copy;
+
+    return 0;
+}
+
+// Adds owner and all its ancestors
+static int zone_add_owner(dns_zone *zone, const char *owner){
+    if (zone == NULL || owner == NULL || zone->origin == NULL){
+        return -1;
+    }
+
+    size_t original_count = zone->owner_count;
+    const char *suffix = owner;
+
+    while (1){
+        if (zone_add_single_owner(zone, suffix) != 0){
+            // Roll back owners added during this call
+            while (zone->owner_count > original_count){
+                free(zone->owners[--zone->owner_count]);
+            }
+
+            return -1;
+        }
+
+        // Stop after adding the zone apex.
+        if (strcasecmp(suffix, zone->origin) == 0){
+            break;
+        }
+
+        // Move to the next ancestor.
+        const char *dot = strchr(suffix, '.');
+
+        if (dot == NULL){
+            while (zone->owner_count > original_count){
+                free(zone->owners[--zone->owner_count]);
+            }
+
+            return -1;
+        }
+
+        suffix = dot + 1;
+    }
 
     return 0;
 }
@@ -501,9 +538,13 @@ static int tokenize_zone_line(
 }
 
 //Helper function, decides record type
+// Helper function, decides record type.
 static int parse_record_type(const char *text, uint16_t *type){
-    
-    //suported types
+    if (text == NULL || type == NULL){
+        return 0;
+    }
+
+    // Supported record types.
     if (strcasecmp(text, "A") == 0){
         *type = DNS_TYPE_A;
     }
@@ -522,43 +563,120 @@ static int parse_record_type(const char *text, uint16_t *type){
     else if (strcasecmp(text, "MX") == 0){
         *type = DNS_TYPE_MX;
     }
+    else {
+        // Registered but unsupported record types.
+        static const struct {
+            const char *name;
+            uint16_t value;
+        } unsupported_types[] = {
+            {"MD", 3},
+            {"MF", 4},
+            {"MB", 7},
+            {"MG", 8},
+            {"MR", 9},
+            {"NULL", 10},
+            {"WKS", 11},
+            {"PTR", 12},
+            {"HINFO", 13},
+            {"MINFO", 14},
+            {"TXT", 16},
+            {"RP", 17},
+            {"AFSDB", 18},
+            {"X25", 19},
+            {"ISDN", 20},
+            {"RT", 21},
+            {"NSAP", 22},
+            {"NSAP-PTR", 23},
+            {"SIG", 24},
+            {"KEY", 25},
+            {"PX", 26},
+            {"GPOS", 27},
+            {"LOC", 29},
+            {"NXT", 30},
+            {"EID", 31},
+            {"NIMLOC", 32},
+            {"SRV", 33},
+            {"ATMA", 34},
+            {"NAPTR", 35},
+            {"KX", 36},
+            {"CERT", 37},
+            {"A6", 38},
+            {"DNAME", 39},
+            {"SINK", 40},
+            {"OPT", 41},
+            {"APL", 42},
+            {"DS", 43},
+            {"SSHFP", 44},
+            {"IPSECKEY", 45},
+            {"RRSIG", 46},
+            {"NSEC", 47},
+            {"DNSKEY", 48},
+            {"DHCID", 49},
+            {"NSEC3", 50},
+            {"NSEC3PARAM", 51},
+            {"TLSA", 52},
+            {"SMIMEA", 53},
+            {"DELEGPARAM", 54},
+            {"HIP", 55},
+            {"NINFO", 56},
+            {"RKEY", 57},
+            {"TALINK", 58},
+            {"CDS", 59},
+            {"CDNSKEY", 60},
+            {"OPENPGPKEY", 61},
+            {"CSYNC", 62},
+            {"ZONEMD", 63},
+            {"SVCB", 64},
+            {"HTTPS", 65},
+            {"DSYNC", 66},
+            {"HHIT", 67},
+            {"BRID", 68},
+            {"UNECE", 69},
+            {"ISO", 70},
+            {"SPF", 99},
+            {"UINFO", 100},
+            {"UID", 101},
+            {"GID", 102},
+            {"UNSPEC", 103},
+            {"NID", 104},
+            {"L32", 105},
+            {"L64", 106},
+            {"LP", 107},
+            {"EUI48", 108},
+            {"EUI64", 109},
+            {"NXNAME", 128},
+            {"TKEY", 249},
+            {"TSIG", 250},
+            {"IXFR", 251},
+            {"AXFR", 252},
+            {"MAILB", 253},
+            {"MAILA", 254},
+            {"URI", 256},
+            {"CAA", 257},
+            {"AVC", 258},
+            {"DOA", 259},
+            {"AMTRELAY", 260},
+            {"RESINFO", 261},
+            {"WALLET", 262},
+            {"CLA", 263},
+            {"IPN", 264},
+            {"TA", 32768},
+            {"DLV", 32769},
+            {"DELEG", 61440}
+        };
 
-    // Registered but unsupported types
-    else if (strcasecmp(text, "TXT") == 0)
-        *type = 16;
-    else if (strcasecmp(text, "PTR") == 0)
-        *type = 12;
-    else if (strcasecmp(text, "SRV") == 0)
-        *type = 33;
-    else if (strcasecmp(text, "CAA") == 0)
-        *type = 257;
-    else if (strcasecmp(text, "DS") == 0)
-        *type = 43;
-    else if (strcasecmp(text, "DNSKEY") == 0)
-        *type = 48;
-    else if (strcasecmp(text, "RRSIG") == 0)
-        *type = 46;
-    else if (strcasecmp(text, "NAPTR") == 0)
-        *type = 35;
+        for (size_t i = 0; i < sizeof(unsupported_types) / sizeof(unsupported_types[0]); i++){
 
-    else{
+            if (strcasecmp(text, unsupported_types[i].name) == 0){
+                *type = unsupported_types[i].value;
+                return 2;
+            }
+        }
+
         return 0;
     }
 
-
-    switch (*type) {
-        case DNS_TYPE_A:
-        case DNS_TYPE_AAAA:
-        case DNS_TYPE_NS:
-        case DNS_TYPE_CNAME:
-        case DNS_TYPE_SOA:
-        case DNS_TYPE_MX:
-            return 1;
-
-        default:
-            return 2;
-
-    }
+    return 1;
 }
 
 //Helper function, checks ttl range

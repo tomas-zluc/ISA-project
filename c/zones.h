@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-
 #include "dns.h"
 
 #define ZONE_ERROR_MESSAGE_SIZE 256

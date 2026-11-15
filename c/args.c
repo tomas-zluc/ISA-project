@@ -103,7 +103,7 @@ int parse_args(int argc, char **argv, args_struct *args){
 
             int timeout = atoi(argv[i+1]);
 
-            if(UPPER_PORT_LIMIT < timeout || timeout < LOWER_TIMEOUT_LIMIT){
+            if(UPPER_TIMEOUT_LIMIT < timeout || timeout < LOWER_TIMEOUT_LIMIT){
                 fprintf(stderr, "ERROR: Timeout out of bounds! \n");
                 return 1;
             }
