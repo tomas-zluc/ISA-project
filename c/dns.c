@@ -367,6 +367,36 @@ static size_t get_udp_limit(const dns_message *message){
     return limit;
 }
 
+// Compares DNS names case-insensitively (ASCII letters only).
+static int dns_name_equal(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL){
+        return 0;
+    }
+
+    while (*a && *b){
+        unsigned char ca = (unsigned char)*a;
+        unsigned char cb = (unsigned char)*b;
+
+        if (ca >= 'A' && ca <= 'Z'){
+            ca += 'a' - 'A';
+        }
+
+        if (cb >= 'A' && cb <= 'Z'){
+            cb += 'a' - 'A';
+        }
+
+        if (ca != cb){
+            return 0;
+        }
+
+        a++;
+        b++;
+    }
+
+    return *a == '\0' && *b == '\0';
+}
+
 dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns_message *message){
     
     dns_parse_result result;
@@ -427,8 +457,10 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
 
     //Ensure there is enough space for QTYPE and QCLASS
     
-    if (offset + 4 > packet_len){
-        dns_free_message(message);
+    if (offset + 4 > packet_len) {
+        free(message->question.qname);
+        message->question.qname = NULL;
+
         result.rcode = DNS_RCODE_FORMERR;
         return result;
     }
@@ -449,8 +481,10 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     for (uint16_t i = 0; i < message->header.ancount; i++)
     {
         if (skip_resource_record(packet, packet_len, &offset, 0, message, &opt_count) != 0){
+            message->opt_present = 0;
+            message->udp_payload_size = 0;
+
             result.rcode = DNS_RCODE_FORMERR;
-            dns_free_message(message);
             return result;
         }
     }
@@ -459,8 +493,10 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     for (uint16_t i = 0; i < message->header.nscount; i++)
     {
         if (skip_resource_record(packet, packet_len, &offset, 0, message, &opt_count) != 0){
+            message->opt_present = 0;
+            message->udp_payload_size = 0;
+
             result.rcode = DNS_RCODE_FORMERR;
-            dns_free_message(message);
             return result;
         }
     }
@@ -469,24 +505,25 @@ dns_parse_result dns_parse_message(const uint8_t *packet, size_t packet_len, dns
     for (uint16_t i = 0; i < message->header.arcount; i++)
     {
         if (skip_resource_record(packet, packet_len, &offset, 1, message, &opt_count) != 0){
+            message->opt_present = 0;
+            message->udp_payload_size = 0;
+
             result.rcode = DNS_RCODE_FORMERR;
-            dns_free_message(message);
             return result;
         }
     }
 
 
     //Supoort only QCLASS IN
-    if (message->question.qclass != DNS_CLASS_IN){
-        dns_free_message(message);
+    if (message->question.qclass != DNS_CLASS_IN) {
         result.rcode = DNS_RCODE_NOTIMP;
         return result;
     }
 
     // AXFR a IXFR not supported
 
-    if (message->question.qtype == DNS_TYPE_AXFR || message->question.qtype == DNS_TYPE_IXFR){
-        dns_free_message(message);
+    if (message->question.qtype == DNS_TYPE_AXFR ||
+        message->question.qtype == DNS_TYPE_IXFR) {
         result.rcode = DNS_RCODE_REFUSED;
         return result;
     }
@@ -740,4 +777,66 @@ int dns_truncate_response(
     *response_len = offset;
 
     return 1;
+}
+
+int dns_validate_upstream_response(const uint8_t *response, size_t response_len, const dns_message *message){
+    // Basic argument and length validation
+    if (response == NULL || message == NULL){
+        return 0;
+    }
+
+    if (response_len < DNS_HEADER_SIZE || response_len > 65535){
+        return 0;
+    }
+
+    if (!message->question_parsed || message->question.qname == NULL){
+        return 0;
+    }
+
+    // Read DNS header
+    uint16_t flags = read_uint16(response + 2);
+    uint16_t qdcount = read_uint16(response + 4);
+
+    // Response flag must be set
+    if (!(flags & DNS_FLAG_QR)){
+        return 0;
+    }
+
+    // Only QUERY opcode is supported
+    uint16_t opcode = (flags >> 11) & 0x0F;
+
+    if (opcode != DNS_OPCODE_QUERY){
+        return 0;
+    }
+
+    // Exactly one question is required
+    if (qdcount != 1){
+        return 0;
+    }
+
+    // Parse response question
+    size_t offset = DNS_HEADER_SIZE;
+    char *response_qname = parse_qname(response, response_len, &offset);
+
+    if (response_qname == NULL){
+        return 0;
+    }
+
+    // Ensure QTYPE and QCLASS are present
+    if (offset + 4 > response_len){
+        free(response_qname);
+        return 0;
+    }
+
+    uint16_t response_qtype = read_uint16(response + offset);
+    uint16_t response_qclass = read_uint16(response + offset + 2);
+
+    // Compare question with original query
+    int valid = dns_name_equal(response_qname, message->question.qname) &&
+        response_qtype == message->question.qtype &&
+        response_qclass == message->question.qclass;
+
+    free(response_qname);
+
+    return valid;
 }
