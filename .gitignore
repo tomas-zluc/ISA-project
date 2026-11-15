@@ -1,4 +1,4 @@
 isa-dnsproxy.exe
 isa-dnsproxy
-c/test_dns
-c/test_dns.c
+tests/*
+lines.py
