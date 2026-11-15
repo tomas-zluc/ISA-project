@@ -42,4 +42,23 @@ ssize_t udp_server_send(
 // Closes all sockets and frees the server
 void udp_server_destroy(udp_server *server);
 
+
+typedef struct tcp_server tcp_server;
+
+// Creates TCP listening sockets on the requested address and port
+// If address is NULL, creates IPv4 and IPv6 listeners
+tcp_server *tcp_server_create(const char *address, unsigned int port);
+
+// Returns the number of TCP listening sockets
+size_t tcp_server_socket_count(const tcp_server *server);
+
+// Returns the file descriptor of a listening socket
+int tcp_server_get_fd(const tcp_server *server, size_t index);
+
+// Accepts one incoming connection, returns a non-blocking client socket or -1 on error
+int tcp_server_accept(tcp_server *server, size_t socket_index);
+
+// Closes all listening sockets and frees the server
+void tcp_server_destroy(tcp_server *server);
+
 #endif

@@ -10,12 +10,17 @@
 #include <netinet/in.h>
 
 #define MAX_UDP_SOCKETS 2
+#define MAX_TCP_SOCKETS 2
 
 struct udp_server {
     int sockets[MAX_UDP_SOCKETS];
     size_t socket_count;
 };
 
+struct tcp_server {
+    int sockets[MAX_TCP_SOCKETS];
+    size_t socket_count;
+};
 
 // Sets a socket to non-blocking mode
 static int set_nonblocking(int fd){
@@ -32,6 +37,98 @@ static int set_nonblocking(int fd){
     return 0;
 }
 
+
+static int create_tcp_listener(const char *address, unsigned int port, int family) {
+    int fd = socket(family, SOCK_STREAM, 0);
+
+    if (fd == -1) {
+        return -1;
+    }
+
+    int reuse = 1;
+
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == -1) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (set_nonblocking(fd) == -1) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (family == AF_INET) {
+        struct sockaddr_in ipv4;
+        memset(&ipv4, 0, sizeof(ipv4));
+
+        ipv4.sin_family = AF_INET;
+        ipv4.sin_port = htons((uint16_t)port);
+
+        if (address == NULL) {
+            ipv4.sin_addr.s_addr = htonl(INADDR_ANY);
+        } else if (inet_pton(AF_INET, address, &ipv4.sin_addr) != 1) {
+            close(fd);
+            errno = EINVAL;
+            return -1;
+        }
+
+        if (bind(fd, (struct sockaddr *)&ipv4, sizeof(ipv4)) == -1) {
+            int saved_errno = errno;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
+    }
+    else if (family == AF_INET6) {
+        int ipv6_only = 1;
+
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &ipv6_only, sizeof(ipv6_only)) == -1) {
+            int saved_errno = errno;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
+
+        struct sockaddr_in6 ipv6;
+        memset(&ipv6, 0, sizeof(ipv6));
+
+        ipv6.sin6_family = AF_INET6;
+        ipv6.sin6_port = htons((uint16_t)port);
+
+        if (address == NULL) {
+            ipv6.sin6_addr = in6addr_any;
+        } else if (inet_pton(AF_INET6, address, &ipv6.sin6_addr) != 1) {
+            close(fd);
+            errno = EINVAL;
+            return -1;
+        }
+
+        if (bind(fd, (struct sockaddr *)&ipv6, sizeof(ipv6)) == -1) {
+            int saved_errno = errno;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
+    }
+    else {
+        close(fd);
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+
+    if (listen(fd, SOMAXCONN) == -1) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    return fd;
+}
 
 // Creates and binds an IPv4 UDP socket.
 static int create_ipv4_socket(unsigned int port){
@@ -324,6 +421,120 @@ void udp_server_destroy(udp_server *server){
 
     for (size_t i = 0; i < MAX_UDP_SOCKETS; i++) {
         if (server->sockets[i] >= 0){
+            close(server->sockets[i]);
+        }
+    }
+
+    free(server);
+}
+
+
+tcp_server *tcp_server_create(const char *address, unsigned int port) {
+    if (port < 1 || port > 65535) {
+        errno = EINVAL;
+        return NULL;
+    }
+
+    tcp_server *server = calloc(1, sizeof(tcp_server));
+
+    if (server == NULL) {
+        return NULL;
+    }
+
+    server->sockets[0] = -1;
+    server->sockets[1] = -1;
+
+    if (address == NULL) {
+        server->sockets[0] = create_tcp_listener(NULL, port, AF_INET);
+
+        if (server->sockets[0] == -1) {
+            tcp_server_destroy(server);
+            return NULL;
+        }
+
+        server->socket_count++;
+        server->sockets[1] = create_tcp_listener(NULL, port, AF_INET6);
+
+        if (server->sockets[1] == -1) {
+            tcp_server_destroy(server);
+            return NULL;
+        }
+
+        server->socket_count++;
+        return server;
+    }
+
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+
+    if (inet_pton(AF_INET, address, &ipv4) == 1) {
+        server->sockets[0] = create_tcp_listener(address, port, AF_INET);
+    }
+    else if (inet_pton(AF_INET6, address, &ipv6) == 1) {
+        server->sockets[0] = create_tcp_listener(address, port, AF_INET6);
+    }
+    else {
+        errno = EINVAL;
+    }
+
+    if (server->sockets[0] == -1) {
+        tcp_server_destroy(server);
+        return NULL;
+    }
+
+    server->socket_count = 1;
+    return server;
+}
+
+
+size_t tcp_server_socket_count(const tcp_server *server) {
+    if (server == NULL) {
+        return 0;
+    }
+
+    return server->socket_count;
+}
+
+
+int tcp_server_get_fd(const tcp_server *server, size_t index) {
+    if (server == NULL || index >= server->socket_count) {
+        return -1;
+    }
+
+    return server->sockets[index];
+}
+
+
+int tcp_server_accept(tcp_server *server, size_t socket_index) {
+    if (server == NULL || socket_index >= server->socket_count) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    int client_fd = accept(server->sockets[socket_index], NULL, NULL);
+
+    if (client_fd == -1) {
+        return -1;
+    }
+
+    if (set_nonblocking(client_fd) == -1) {
+        int saved_errno = errno;
+        close(client_fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    return client_fd;
+}
+
+
+void tcp_server_destroy(tcp_server *server) {
+    if (server == NULL) {
+        return;
+    }
+
+    for (size_t i = 0; i < MAX_TCP_SOCKETS; i++) {
+        if (server->sockets[i] >= 0) {
             close(server->sockets[i]);
         }
     }
