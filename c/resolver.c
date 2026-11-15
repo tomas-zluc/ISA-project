@@ -368,3 +368,34 @@ int resolver_resolve(const zone_database *db, const dns_message *message, resolv
 
     return 0;
 }
+
+// Resolves a query using local zones first, then blocklist, otherwise forwarding
+int resolver_resolve_with_blocklist(
+    const zone_database *zones,
+    const blocklist_database *blocklist,
+    const dns_message *message,
+    resolver_result *result
+) {
+    if (zones == NULL || blocklist == NULL || message == NULL || result == NULL) {
+        return -1;
+    }
+
+    // First, check if local zone
+    if (resolver_resolve(zones, message, result) != 0) {
+        return -1;
+    }
+
+    // Local has priority
+    if (result->status == RESOLVER_LOCAL) {
+        return 0;
+    }
+
+    // Check for blocklist
+    if (result->status == RESOLVER_FORWARD && blocklist_contains(blocklist, message->question.qname)) {
+        result->status = RESOLVER_BLOCKED;
+        result->rcode = DNS_RCODE_NXDOMAIN;
+        result->authoritative = 0;
+    }
+
+    return 0;
+}

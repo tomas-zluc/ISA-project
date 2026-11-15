@@ -6,12 +6,14 @@
 
 #include "dns.h"
 #include "zones.h"
+#include "blocklist.h"
 
 #define MAX_CNAME_HOPS 8
 
 // DNS resolution result statuses
 typedef enum {
     RESOLVER_LOCAL,
+    RESOLVER_BLOCKED,
     RESOLVER_FORWARD,
     RESOLVER_ERROR
 } resolver_status;
@@ -39,5 +41,13 @@ void resolver_result_free(resolver_result *result);
 
 // Processes dns request locally
 int resolver_resolve(const zone_database *db, const dns_message *message, resolver_result *result);
+
+//
+int resolver_resolve_with_blocklist(
+    const zone_database *zones,
+    const blocklist_database *blocklist,
+    const dns_message *message,
+    resolver_result *result
+);
 
 #endif
