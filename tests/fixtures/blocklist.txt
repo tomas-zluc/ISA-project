@@ -1,0 +1,2 @@
+ads.example.test
+www.test.local

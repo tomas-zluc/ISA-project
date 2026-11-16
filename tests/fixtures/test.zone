@@ -1,0 +1,6 @@
+$ORIGIN test.local.
+$TTL 60
+@       IN SOA ns.test.local. admin.test.local. 2026111501 3600 600 86400 60
+@       IN NS ns
+ns      IN A 192.0.2.53
+www     IN A 192.0.2.10

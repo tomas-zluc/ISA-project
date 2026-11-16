@@ -182,9 +182,7 @@ int parse_args(int argc, char **argv, args_struct *args){
                 return 1;
             }
 
-            if (add_file(&args->blocklist_files,
-                        &args->blocklist_files_count,
-                        argv[i + 1]) != 0) {
+            if (add_file(&args->blocklist_files, &args->blocklist_files_count, argv[i + 1]) != 0) {
                 fprintf(stderr, "ERROR: Failed to allocate memory for blocklist file!\n");
                 free_args(args);
                 return 1;
